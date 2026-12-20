@@ -1,5 +1,5 @@
-import { volunteers, screenings } from "@shared/schema";
-import type { Volunteer, InsertVolunteer, Screening } from "@shared/schema";
+import { volunteers, screenings, declinedOffers } from "@shared/schema";
+import type { Volunteer, InsertVolunteer, Screening, DeclinedOffer } from "@shared/schema";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { eq, desc } from "drizzle-orm";
@@ -103,6 +103,18 @@ ALTER TABLE screenings ADD COLUMN IF NOT EXISTS contact_via_gp BOOLEAN;
 ALTER TABLE screenings ADD COLUMN IF NOT EXISTS no_contact_route BOOLEAN;
 ALTER TABLE screenings ADD COLUMN IF NOT EXISTS last_bp_check TEXT;
 ALTER TABLE screenings ADD COLUMN IF NOT EXISTS checked_before TEXT;
+ALTER TABLE screenings ADD COLUMN IF NOT EXISTS known_hypertension_status TEXT;
+ALTER TABLE screenings ALTER COLUMN known_hypertension DROP NOT NULL;
+CREATE TABLE IF NOT EXISTS declined_offers (
+  id SERIAL PRIMARY KEY,
+  volunteer_id INTEGER NOT NULL,
+  volunteer_name TEXT NOT NULL,
+  hub_location TEXT NOT NULL,
+  offer_date TEXT NOT NULL,
+  reason TEXT,
+  is_test BOOLEAN NOT NULL DEFAULT false,
+  created_at TEXT NOT NULL
+);
 `);
 }
 
@@ -121,6 +133,10 @@ export interface IStorage {
   findPossibleDuplicate(patientName: string, dob: string): Promise<Screening | undefined>;
   getScreening(id: number): Promise<Screening | undefined>;
   updateFollowUp(id: number, patch: Partial<Screening>): Promise<Screening | undefined>;
+
+  createDecline(d: typeof declinedOffers.$inferInsert): Promise<DeclinedOffer>;
+  listDeclines(): Promise<DeclinedOffer[]>;
+  setDeclineTest(id: number, isTest: boolean): Promise<DeclinedOffer | undefined>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -180,6 +196,22 @@ export class DatabaseStorage implements IStorage {
     return this.getScreening(id);
   }
 
+  async createDecline(d: typeof declinedOffers.$inferInsert) {
+    await schemaReady;
+    const rows = await db.insert(declinedOffers).values(d).returning();
+    return rows[0];
+  }
+
+  async listDeclines() {
+    await schemaReady;
+    return db.select().from(declinedOffers).orderBy(desc(declinedOffers.createdAt));
+  }
+
+  async setDeclineTest(id: number, isTest: boolean) {
+    await schemaReady;
+    const rows = await db.update(declinedOffers).set({ isTest }).where(eq(declinedOffers.id, id)).returning();
+    return rows[0];
+  }
 }
 
 export const storage = new DatabaseStorage();

@@ -25,6 +25,7 @@ import { participantAdvice, isRedNoContact, isNoContactFlag } from "@shared/part
 import { classifyBp, BP_PROTOCOL_VERSION } from "@shared/bp-protocol";
 import { BpBandBadge } from "@/components/BpGuidance";
 import { countEmhip, emhipLabel } from "@shared/emhip";
+import { countKnownHtn, uptake } from "@shared/uptake";
 
 const API_BASE = "__PORT_5000__".startsWith("__") ? "" : "__PORT_5000__";
 
@@ -155,6 +156,10 @@ function RecordsPanel({ password }: { password: string }) {
     queryKey: ["/api/admin/screenings", password],
     queryFn: async () => (await adminFetch("/api/admin/screenings", password)).json(),
   });
+  const { data: declineRows } = useQuery({
+    queryKey: ["/api/admin/declines", password],
+    queryFn: async () => (await adminFetch("/api/admin/declines", password)).json(),
+  });
 
   if (isLoading) return <p className="text-sm text-muted-foreground">Loading records…</p>;
   if (error) return <p className="text-sm text-destructive">Couldn't load records.</p>;
@@ -183,6 +188,10 @@ function RecordsPanel({ password }: { password: string }) {
   const symptoms = real.filter((r: any) => r.symptomsReported).length;
   const declinedMeasure = real.filter((r: any) => r.weightMethod === "Declined" || r.heightMethod === "Declined" || r.waistDeclined).length;
   const emhip = countEmhip(real);
+  const knownHtn = countKnownHtn(real);
+  const declines = (declineRows ?? []) as any[];
+  const realDeclines = declines.filter((d) => !d.isTest);
+  const reach = uptake(total, realDeclines.length);
 
   const visible = (showTests ? all : real).sort((a: any, b: any) =>
     compareForAdmin(
@@ -247,6 +256,36 @@ function RecordsPanel({ password }: { password: string }) {
           <StatCard label="Height, weight or waist declined" value={declinedMeasure} testId="stat-declined" />
         </div>
         <p className="text-xs text-muted-foreground">These questions were added on 13 November 2026; earlier records are not counted.</p>
+      </section>
+
+      <section aria-labelledby="uptake-title" className="space-y-2">
+        <h2 id="uptake-title" className="text-sm font-medium">Uptake</h2>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <StatCard label="Offered a check" value={reach.offered} testId="stat-offered" />
+          <StatCard label="Had a check" value={reach.screened} testId="stat-screened" />
+          <StatCard label="Declined" value={reach.declined} testId="stat-declined-offer" />
+          <Card>
+            <CardContent className="p-4">
+              <div className="text-2xl font-semibold tabular-nums" data-testid="stat-uptake">{reach.percent === null ? "—" : `${reach.percent}%`}</div>
+              <div className="text-xs text-muted-foreground">Uptake</div>
+            </CardContent>
+          </Card>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Declines are recorded anonymously by volunteers from December 2026, so uptake before then is overstated.
+          Counts screening records, not unique people, and exclude test records.
+        </p>
+      </section>
+
+      <section aria-labelledby="known-htn-title" className="space-y-2">
+        <h2 id="known-htn-title" className="text-sm font-medium">Known hypertension?</h2>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <StatCard label="Yes" value={knownHtn.yes} testId="stat-htn-yes" />
+          <StatCard label="No" value={knownHtn.no} testId="stat-htn-no" />
+          <StatCard label="Don't know" value={knownHtn.dontKnow} testId="stat-htn-dont-know" />
+          <StatCard label="Not recorded" value={knownHtn.notRecorded} testId="stat-htn-not-recorded" />
+        </div>
+        <p className="text-xs text-muted-foreground">"Don't know" was added in December 2026; earlier records only have Yes or No.</p>
       </section>
 
       <section aria-labelledby="emhip-summary-title" className="space-y-2">
@@ -357,6 +396,8 @@ function RecordsPanel({ password }: { password: string }) {
           </TableBody>
         </Table>
       </div>
+
+      <DeclinesList password={password} rows={declines} />
 
       {editing && (
         <FollowUpDialog
@@ -471,6 +512,68 @@ function FollowUpDialog({ record, password, onClose, onSaved }: { record: any; p
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function DeclinesList({ password, rows }: { password: string; rows: any[] }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [open, setOpen] = useState(false);
+  async function toggleTest(id: number, isTest: boolean) {
+    try {
+      await adminFetch(`/api/admin/declines/${id}/test`, password, { method: "PATCH", body: JSON.stringify({ isTest }) });
+      qc.invalidateQueries({ queryKey: ["/api/admin/declines", password] });
+    } catch {
+      toast({ title: "Couldn't update", variant: "destructive" });
+    }
+  }
+  return (
+    <section aria-labelledby="declines-title" className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="declines-title" className="text-sm font-medium">Offered a check, said no ({rows.length})</h2>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={() => setOpen(!open)} data-testid="button-toggle-declines">
+            {open ? "Hide" : "Show"}
+          </Button>
+          <a href={`${API_BASE}/api/admin/declines/export.csv?password=${encodeURIComponent(password)}`}>
+            <Button variant="outline" size="sm" className="gap-1.5" data-testid="button-export-declines">
+              <Download className="w-3.5 h-3.5" /> Export CSV
+            </Button>
+          </a>
+        </div>
+      </div>
+      {open && (
+        <div className="rounded-md border border-border overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead>Location</TableHead>
+                <TableHead>Reason</TableHead>
+                <TableHead>Volunteer</TableHead>
+                <TableHead>Test</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.length === 0 && (
+                <TableRow><TableCell colSpan={5} className="text-sm text-muted-foreground">None recorded yet.</TableCell></TableRow>
+              )}
+              {rows.map((d) => (
+                <TableRow key={d.id} className={d.isTest ? "opacity-60" : undefined} data-testid={`row-decline-${d.id}`}>
+                  <TableCell className="text-xs whitespace-nowrap">{fmtDate(d.offerDate)}</TableCell>
+                  <TableCell className="text-xs">{d.hubLocation}</TableCell>
+                  <TableCell className="text-xs max-w-xs">{d.reason || <span className="text-muted-foreground">—</span>}</TableCell>
+                  <TableCell className="text-xs">{d.volunteerName}</TableCell>
+                  <TableCell>
+                    <Switch checked={d.isTest} onCheckedChange={(v) => toggleTest(d.id, v)} aria-label="Test entry" data-testid={`switch-decline-test-${d.id}`} />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+    </section>
   );
 }
 
