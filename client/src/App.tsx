@@ -8,6 +8,7 @@ import NotFound from "@/pages/not-found";
 import VolunteerHome from "@/pages/VolunteerHome";
 import NewScreening from "@/pages/NewScreening";
 import Admin from "@/pages/Admin";
+import RecordDecline from "@/pages/RecordDecline";
 import { StoreProvider } from "@/lib/store";
 
 function AppRouter() {
@@ -15,6 +16,7 @@ function AppRouter() {
     <Switch>
       <Route path="/" component={VolunteerHome} />
       <Route path="/screening/new" component={NewScreening} />
+      <Route path="/screening/declined" component={RecordDecline} />
       <Route path="/admin" component={Admin} />
       <Route component={NotFound} />
     </Switch>

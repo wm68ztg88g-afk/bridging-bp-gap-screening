@@ -2,7 +2,8 @@ import type { Express, Request, Response, NextFunction } from "express";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { storage } from "./storage";
-import { insertScreeningSchema, insertVolunteerSchema, updateOutcomeSchema, setTestSchema } from "@shared/schema";
+import { insertScreeningSchema, insertVolunteerSchema, updateOutcomeSchema, setTestSchema, insertDeclineSchema } from "@shared/schema";
+import { knownHtnBoolean, knownHtnLabel } from "@shared/uptake";
 import { needsReason, NOT_REVIEWED, isOverdue } from "@shared/followup";
 import { sendBandAlert } from "./alerts";
 import { participantAdvice, needsContactRoute, isRedNoContact, isNoContactFlag } from "@shared/participant-advice";
@@ -35,6 +36,18 @@ async function requireVolunteer(req: Request, res: Response, next: NextFunction)
     return res.status(401).json({ message: "A valid volunteer access code is required." });
   }
   next();
+}
+
+// Today's date in the UK, as YYYY-MM-DD.
+function londonDate(d = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(d);
+}
+
+function csvEscape(v: unknown) {
+  let s = v === null || v === undefined ? "" : String(v);
+  // Prevent spreadsheet formula injection when opened in Excel/Sheets.
+  if (/^[=+\-@]/.test(s)) s = `'${s}`;
+  return `"${s.replace(/"/g, '""')}"`;
 }
 
 function computeBmi(heightCm: number, weightKg: number) {
@@ -110,6 +123,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       bmi,
       bmiEstimated,
       advicePathway: advice.pathway,
+      knownHypertension: knownHtnBoolean(data.knownHypertensionStatus),
       bpCategory: category,
       urgentFlag: urgent,
       outcome: "Not yet reviewed",
@@ -159,6 +173,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       "heightMethod", "weightMethod", "waistDeclined", "bmiEstimated",
       "symptomsReported", "pregnant", "advicePathway", "email", "altContact", "contactViaGp", "noContactRoute",
       "lastBpCheck", "checkedBefore", "noContactFlag",
+      "knownHypertensionStatus",
     ];
     const escape = (v: unknown) => {
       let s = v === null || v === undefined ? "" : String(v);
@@ -174,6 +189,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const exportRow = {
         ...r,
         enrolledWithEmhip: emhipLabel(r.enrolledWithEmhip),
+        knownHypertensionStatus: knownHtnLabel(r.knownHypertensionStatus, r.knownHypertension),
         currentProgrammeBand: current.category,
         currentProgrammeAdvice: current.advice,
         currentProgrammeVersion: BP_PROTOCOL_VERSION,
@@ -221,6 +237,55 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const parsed = setTestSchema.safeParse(req.body);
     if (!parsed.success) return res.status(422).json({ message: "Invalid value." });
     const updated = await storage.updateFollowUp(Number(req.params.id), { isTest: parsed.data.isTest });
+    if (!updated) return res.status(404).json({ message: "Record not found." });
+    res.json(updated);
+  });
+
+  // -------------------------------------------------------------------
+  // Declined offers — anonymous count of people offered a check who said no
+  // -------------------------------------------------------------------
+  app.post("/api/declines", async (req, res) => {
+    const parsed = insertDeclineSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(422).json({ message: "Please choose a location. The reason must be under 300 characters." });
+    }
+    const volunteer = await storage.getVolunteerByCode(parsed.data.volunteerCode);
+    if (!volunteer || !volunteer.active) {
+      return res.status(401).json({ message: "Your access code is no longer valid. Please log in again." });
+    }
+    const now = new Date();
+    const record = await storage.createDecline({
+      volunteerId: volunteer.id,
+      volunteerName: volunteer.name,
+      hubLocation: parsed.data.hubLocation,
+      offerDate: londonDate(now),
+      reason: parsed.data.reason?.trim() || null,
+      createdAt: now.toISOString(),
+    });
+    res.status(201).json({ id: record.id });
+  });
+
+  app.get("/api/admin/declines", requireAdmin, async (_req, res) => {
+    res.json(await storage.listDeclines());
+  });
+
+  app.get("/api/admin/declines/export.csv", requireAdmin, async (_req, res) => {
+    const rows = await storage.listDeclines();
+    const headers = ["id", "offerDate", "hubLocation", "volunteerName", "reason", "isTest", "createdAt"];
+    const lines = [headers.join(",")];
+    for (const r of rows) {
+      const row = { ...r, isTest: r.isTest ? "Yes" : "No" } as Record<string, unknown>;
+      lines.push(headers.map((h) => csvEscape(row[h])).join(","));
+    }
+    res.setHeader("Content-Type", "text/csv");
+    res.setHeader("Content-Disposition", `attachment; filename="bp-gap-declined-offers-${londonDate()}.csv"`);
+    res.send(lines.join("\n"));
+  });
+
+  app.patch("/api/admin/declines/:id/test", requireAdmin, async (req, res) => {
+    const parsed = setTestSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(422).json({ message: "Invalid value." });
+    const updated = await storage.setDeclineTest(Number(req.params.id), parsed.data.isTest);
     if (!updated) return res.status(404).json({ message: "Record not found." });
     res.json(updated);
   });

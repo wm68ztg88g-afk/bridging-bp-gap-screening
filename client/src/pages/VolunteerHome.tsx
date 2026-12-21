@@ -8,7 +8,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { useStore } from "@/lib/store";
 import { Logo } from "@/components/Logo";
-import { LogOut, ClipboardPlus, ShieldCheck } from "lucide-react";
+import { LogOut, ClipboardPlus, ShieldCheck, UserX } from "lucide-react";
 
 export default function VolunteerHome() {
   const { volunteer, setVolunteer } = useStore();
@@ -118,6 +118,15 @@ export default function VolunteerHome() {
                 >
                   <ClipboardPlus className="w-5 h-5" />
                   Record a new participant
+                </Button>
+                <Button
+                  variant="secondary"
+                  className="w-full justify-center gap-2 h-11 font-semibold"
+                  onClick={() => navigate("/screening/declined")}
+                  data-testid="button-record-decline"
+                >
+                  <UserX className="w-4 h-4" />
+                  Offered a check, said no
                 </Button>
                 <Button
                   variant="outline"

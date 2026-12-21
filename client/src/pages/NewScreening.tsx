@@ -100,7 +100,7 @@ interface FormState {
   heightCm: string;
   weightKg: string;
   waistCm: string;
-  knownHypertension: "yes" | "no" | "";
+  knownHypertension: "yes" | "no" | "dont-know" | "";
   currentMedications: string;
   otherConditions: string[];
   otherConditionsText: string;
@@ -377,7 +377,7 @@ export default function NewScreening() {
         weightKg,
         waistCm: !form.waistDeclined && form.waistCm.trim() ? parseFloat(form.waistCm) : null,
         waistDeclined: form.waistDeclined,
-        knownHypertension: form.knownHypertension === "yes",
+        knownHypertensionStatus: form.knownHypertension === "yes" ? "Yes" : form.knownHypertension === "no" ? "No" : "Don't know",
         currentMedications: form.knownHypertension === "yes" ? form.currentMedications.trim() || null : null,
         otherConditions: JSON.stringify(otherConditions),
         smokingStatus: form.smokingStatus,
@@ -867,7 +867,7 @@ export default function NewScreening() {
           <div className="space-y-5">
             <div className="space-y-2">
               <Label>Known hypertension? *</Label>
-              <RadioGroup value={form.knownHypertension} onValueChange={(v) => set("knownHypertension", v as any)} className="flex gap-6">
+              <RadioGroup value={form.knownHypertension} onValueChange={(v) => set("knownHypertension", v as any)} className="flex flex-wrap gap-x-6 gap-y-2">
                 <div className="flex items-center gap-2">
                   <RadioGroupItem value="yes" id="htn-yes" data-testid="radio-htn-yes" />
                   <Label htmlFor="htn-yes" className="font-normal">Yes</Label>
@@ -875,6 +875,10 @@ export default function NewScreening() {
                 <div className="flex items-center gap-2">
                   <RadioGroupItem value="no" id="htn-no" data-testid="radio-htn-no" />
                   <Label htmlFor="htn-no" className="font-normal">No</Label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <RadioGroupItem value="dont-know" id="htn-dont-know" data-testid="radio-htn-dont-know" />
+                  <Label htmlFor="htn-dont-know" className="font-normal">Don't know</Label>
                 </div>
               </RadioGroup>
             </div>
@@ -961,7 +965,7 @@ export default function NewScreening() {
                 <ReviewRow label="Weight" value={form.weightMethod === "Declined" ? "Declined" : weightKg !== null ? `${weightKg} kg (${form.weightMethod.toLowerCase()})` : "—"} />
                 <ReviewRow label={bmiEstimated ? "BMI (estimated)" : "BMI"} value={bmi !== null ? String(bmi) : "Not calculated"} />
                 <ReviewRow label="Waist" value={form.waistDeclined ? "Declined" : form.waistCm.trim() ? `${form.waistCm} cm` : "—"} />
-                <ReviewRow label="Known hypertension" value={form.knownHypertension === "yes" ? "Yes" : "No"} />
+                <ReviewRow label="Known hypertension" value={form.knownHypertension === "yes" ? "Yes" : form.knownHypertension === "no" ? "No" : "Don't know"} />
                 <ReviewRow
                   label="Other conditions"
                   value={[...form.otherConditions, form.otherConditionsText].filter(Boolean).join(", ") || "None reported"}

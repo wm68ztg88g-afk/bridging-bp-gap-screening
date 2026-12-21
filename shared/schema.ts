@@ -6,6 +6,7 @@ import {
   MEASURE_METHODS, WEIGHT_METHODS, LAST_BP_CHECK_OPTIONS, CHECKED_BEFORE_OPTIONS,
   HEIGHT_RANGE_CM, WEIGHT_RANGE_KG, MIN_AGE, ageOn, EMHIP_SITE, EMAIL_PATTERN,
 } from "./participant-advice";
+import { KNOWN_HTN_OPTIONS, DECLINE_REASON_MAX } from "./uptake";
 
 // ---------------------------------------------------------------------------
 // Volunteers — trained & DBS-cleared community volunteers who collect data
@@ -86,7 +87,10 @@ export const screenings = pgTable("screenings", {
   checkedBefore: text("checked_before"),
 
   // Medical history
-  knownHypertension: boolean("known_hypertension").notNull(),
+  // Old yes/no answer; null when "Don't know" (Dec 2026 onwards).
+  knownHypertension: boolean("known_hypertension"),
+  // Yes | No | Don't know. Null on records saved before Dec 2026.
+  knownHypertensionStatus: text("known_hypertension_status"),
   currentMedications: text("current_medications"),
   otherConditions: text("other_conditions"), // JSON string array
   smokingStatus: text("smoking_status").notNull(),
@@ -132,7 +136,9 @@ export const insertScreeningSchema = createInsertSchema(screenings).omit({
   isTest: true,
   createdAt: true,
   volunteerName: true,
+  knownHypertension: true,
 }).extend({
+  knownHypertensionStatus: z.enum(KNOWN_HTN_OPTIONS),
   volunteerCode: z.string().min(1),
   bp1Systolic: z.number().int().positive(),
   bp1Diastolic: z.number().int().positive(),
@@ -196,3 +202,26 @@ export const updateOutcomeSchema = z.object({
 export type UpdateOutcome = z.infer<typeof updateOutcomeSchema>;
 
 export const setTestSchema = z.object({ isTest: z.boolean() });
+
+// ---------------------------------------------------------------------------
+// Declined offers — anonymous tally of people offered a check who said no.
+// No personal data: only who recorded it, where, when and an optional reason.
+// ---------------------------------------------------------------------------
+export const declinedOffers = pgTable("declined_offers", {
+  id: serial("id").primaryKey(),
+  volunteerId: integer("volunteer_id").notNull(),
+  volunteerName: text("volunteer_name").notNull(),
+  hubLocation: text("hub_location").notNull(),
+  offerDate: text("offer_date").notNull(),
+  reason: text("reason"),
+  isTest: boolean("is_test").notNull().default(false),
+  createdAt: text("created_at").notNull(),
+});
+
+export const insertDeclineSchema = z.object({
+  volunteerCode: z.string().min(1),
+  hubLocation: z.string().trim().min(1).max(200),
+  reason: z.string().trim().max(DECLINE_REASON_MAX).nullable().optional(),
+});
+export type InsertDecline = z.infer<typeof insertDeclineSchema>;
+export type DeclinedOffer = typeof declinedOffers.$inferSelect;

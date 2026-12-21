@@ -9,7 +9,7 @@ const base = {
   interpreterNeeded: false, registeredWithGp: false, gpPractice: null,
   bp1Systolic: 120, bp1Diastolic: 80, bp2Systolic: 120, bp2Diastolic: 80, bp3Systolic: 120, bp3Diastolic: 80,
   heightMethod: "Declined", weightMethod: "Declined", heightCm: null, weightKg: null, waistCm: null, waistDeclined: true,
-  knownHypertension: false, smokingStatus: "Never smoked", familyHistoryHtn: false, consentToContact: true,
+  knownHypertensionStatus: "No", smokingStatus: "Never smoked", familyHistoryHtn: false, consentToContact: true,
   symptomsReported: false, pregnant: false, lastBpCheck: "Never", checkedBefore: "No",
 };
 test("EMHIP answer is required at the EMHIP hub and absent elsewhere", () => {
