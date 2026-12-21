@@ -35,6 +35,15 @@ export function log(message: string, source = "express") {
   console.log(`${formattedTime} [${source}] ${message}`);
 }
 
+// Patient data must not be kept in browser or shared caches, and web
+// addresses must not be passed on to other sites.
+app.use((req, res, next) => {
+  if (req.path.startsWith("/api")) res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  next();
+});
+
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;

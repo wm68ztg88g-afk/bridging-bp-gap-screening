@@ -9,6 +9,11 @@ import { sendBandAlert } from "./alerts";
 import { participantAdvice, needsContactRoute, isRedNoContact, isNoContactFlag } from "@shared/participant-advice";
 import { classifyBp, BP_PROTOCOL_VERSION } from "@shared/bp-protocol";
 import { emhipLabel } from "@shared/emhip";
+import type { Volunteer } from "@shared/schema";
+import { waitMessage } from "@shared/attempt-limit";
+import {
+  adminAttempts, volunteerAttempts, callerId, sameSecret, startAdminSession, useAdminSession, endAdminSession,
+} from "./access";
 
 // Never ship a fallback admin credential. Configure this in the server runtime
 // environment before publishing.
@@ -18,24 +23,35 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
   if (!ADMIN_PASSWORD) {
     return res.status(503).json({ message: "Admin access is not configured." });
   }
-  // The CSV export link is a plain browser navigation (so the backend's
-  // Content-Disposition header can trigger a native download inside the
-  // preview iframe), which can't carry a custom header — accept the password
-  // as a query param for that one case, falling back to the header otherwise.
-  const password = (req.header("x-admin-password") || String(req.query.password || "") || "").trim();
-  if (password !== ADMIN_PASSWORD) {
-    return res.status(401).json({ message: "Incorrect admin password." });
+  // Only the pass issued at sign-in is accepted, and only in a header, so
+  // neither it nor the password ever appears in a web address.
+  if (!useAdminSession((req.header("x-admin-token") || "").trim())) {
+    return res.status(401).json({ message: "Please sign in again." });
   }
   next();
 }
 
-async function requireVolunteer(req: Request, res: Response, next: NextFunction) {
-  const code = (req.header("x-volunteer-code") || "").trim();
+// Finds an active volunteer by access code. Wrong codes count towards the
+// limit; once it is reached every code is refused until the wait is over.
+async function checkVolunteer(req: Request, res: Response, code: string, message: string): Promise<Volunteer | null> {
+  const caller = callerId(req);
+  const wait = volunteerAttempts.waitMinutes(caller);
+  if (wait) {
+    res.status(429).json({ message: waitMessage(wait) });
+    return null;
+  }
   const volunteer = code ? await storage.getVolunteerByCode(code) : undefined;
   if (!volunteer || !volunteer.active) {
-    return res.status(401).json({ message: "A valid volunteer access code is required." });
+    volunteerAttempts.recordFailure(caller);
+    res.status(401).json({ message });
+    return null;
   }
-  next();
+  return volunteer;
+}
+
+async function requireVolunteer(req: Request, res: Response, next: NextFunction) {
+  const code = (req.header("x-volunteer-code") || "").trim();
+  if (await checkVolunteer(req, res, code, "A valid volunteer access code is required.")) next();
 }
 
 // Today's date in the UK, as YYYY-MM-DD.
@@ -62,19 +78,18 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.post("/api/volunteer/login", async (req, res) => {
     const code = (req.body?.code || "").toString().trim();
     if (!code) return res.status(400).json({ message: "Enter your access code." });
-    const volunteer = await storage.getVolunteerByCode(code);
-    if (!volunteer || !volunteer.active) {
-      return res.status(401).json({ message: "Access code not recognised. Please check with your coordinator." });
-    }
+    const volunteer = await checkVolunteer(req, res, code, "Access code not recognised. Please check with your coordinator.");
+    if (!volunteer) return;
     res.json({ id: volunteer.id, name: volunteer.name, code: volunteer.code });
   });
 
   // -------------------------------------------------------------------
   // Duplicate check (soft warning, not a hard block)
   // -------------------------------------------------------------------
-  app.get("/api/screenings/check-duplicate", requireVolunteer, async (req, res) => {
-    const name = (req.query.name || "").toString();
-    const dob = (req.query.dob || "").toString();
+  // POST, so the name and date of birth are never part of a web address.
+  app.post("/api/screenings/check-duplicate", requireVolunteer, async (req, res) => {
+    const name = (req.body?.name || "").toString();
+    const dob = (req.body?.dob || "").toString();
     if (!name || !dob) return res.json({ duplicate: false });
     const existing = await storage.findPossibleDuplicate(name, dob);
     res.json({ duplicate: !!existing, existingDate: existing?.screeningDate });
@@ -90,10 +105,8 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
     const data = parsed.data;
 
-    const volunteer = await storage.getVolunteerByCode(data.volunteerCode);
-    if (!volunteer || !volunteer.active) {
-      return res.status(401).json({ message: "Your access code is no longer valid. Please log in again." });
-    }
+    const volunteer = await checkVolunteer(req, res, data.volunteerCode, "Your access code is no longer valid. Please log in again.");
+    if (!volunteer) return;
 
     const avgSystolic = Math.round((data.bp2Systolic + data.bp3Systolic) / 2);
     const avgDiastolic = Math.round((data.bp2Diastolic + data.bp3Diastolic) / 2);
@@ -145,10 +158,19 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     if (!ADMIN_PASSWORD) {
       return res.status(503).json({ message: "Admin access is not configured." });
     }
-    const password = (req.body?.password || "").toString();
-    if (password !== ADMIN_PASSWORD) {
+    const caller = callerId(req);
+    const wait = adminAttempts.waitMinutes(caller);
+    if (wait) return res.status(429).json({ message: waitMessage(wait) });
+    const password = (req.body?.password || "").toString().trim();
+    if (!sameSecret(password, ADMIN_PASSWORD)) {
+      adminAttempts.recordFailure(caller);
       return res.status(401).json({ message: "Incorrect password." });
     }
+    res.json({ token: startAdminSession() });
+  });
+
+  app.post("/api/admin/logout", requireAdmin, (req, res) => {
+    endAdminSession((req.header("x-admin-token") || "").trim());
     res.json({ ok: true });
   });
 
@@ -257,10 +279,8 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     if (!parsed.success) {
       return res.status(422).json({ message: "Please choose a location. The reason must be under 300 characters." });
     }
-    const volunteer = await storage.getVolunteerByCode(parsed.data.volunteerCode);
-    if (!volunteer || !volunteer.active) {
-      return res.status(401).json({ message: "Your access code is no longer valid. Please log in again." });
-    }
+    const volunteer = await checkVolunteer(req, res, parsed.data.volunteerCode, "Your access code is no longer valid. Please log in again.");
+    if (!volunteer) return;
     const now = new Date();
     const record = await storage.createDecline({
       volunteerId: volunteer.id,

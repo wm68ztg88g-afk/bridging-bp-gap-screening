@@ -29,11 +29,14 @@ import { countKnownHtn, uptake } from "@shared/uptake";
 
 const API_BASE = "__PORT_5000__".startsWith("__") ? "" : "__PORT_5000__";
 
-async function adminFetch(path: string, password: string, init?: RequestInit) {
+const SIGNED_OUT = "admin-signed-out";
+
+async function adminFetch(path: string, token: string, init?: RequestInit) {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: { ...(init?.headers || {}), "x-admin-password": password, ...(init?.body ? { "Content-Type": "application/json" } : {}) },
+    headers: { ...(init?.headers || {}), "x-admin-token": token, ...(init?.body ? { "Content-Type": "application/json" } : {}) },
   });
+  if (res.status === 401) window.dispatchEvent(new Event(SIGNED_OUT));
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(text || res.statusText);
@@ -41,15 +44,50 @@ async function adminFetch(path: string, password: string, init?: RequestInit) {
   return res;
 }
 
+// Downloads through a normal request so the sign-in pass stays in a header
+// and never goes into a web address.
+async function downloadCsv(path: string, token: string) {
+  const res = await adminFetch(path, token);
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "")?.[1] || "bp-gap-export.csv";
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 
 export default function Admin() {
-  const { adminPassword, setAdminPassword } = useStore();
+  const { adminToken, setAdminToken } = useStore();
   const [, navigate] = useLocation();
   const [passwordInput, setPasswordInput] = useState("");
   const [loginError, setLoginError] = useState("");
   const [tab, setTab] = useState<"records" | "volunteers">("records");
 
-  if (!adminPassword) {
+  // Signed out by the server: the session timed out or the app restarted.
+  const qc = useQueryClient();
+  useEffect(() => {
+    const onSignedOut = () => {
+      qc.removeQueries({ predicate: (q) => String(q.queryKey[0]).startsWith("/api/admin/") });
+      setAdminToken(null);
+      setLoginError("You've been signed out. Please sign in again.");
+    };
+    window.addEventListener(SIGNED_OUT, onSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT, onSignedOut);
+  }, []);
+
+  function logOut() {
+    if (adminToken) {
+      void fetch(`${API_BASE}/api/admin/logout`, { method: "POST", headers: { "x-admin-token": adminToken } }).catch(() => {});
+    }
+    qc.removeQueries({ predicate: (q) => String(q.queryKey[0]).startsWith("/api/admin/") });
+    setAdminToken(null);
+  }
+
+  if (!adminToken) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center px-4 py-10 bg-background">
         <div className="w-full max-w-sm space-y-6">
@@ -73,10 +111,15 @@ export default function Admin() {
                       headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({ password: passwordInput }),
                     });
-                    if (!res.ok) throw new Error();
-                    setAdminPassword(passwordInput);
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                      setLoginError(data.message || "Couldn't sign in. Please try again.");
+                      return;
+                    }
+                    setPasswordInput("");
+                    setAdminToken(data.token);
                   } catch {
-                    setLoginError("Incorrect password.");
+                    setLoginError("Couldn't connect. Please try again.");
                   }
                 }}
               >
@@ -115,7 +158,7 @@ export default function Admin() {
               <div className="font-extrabold text-base">Programme admin</div>
             </div>
           </div>
-          <Button variant="ghost" size="sm" className="gap-1.5 text-white hover:bg-white/10 hover:text-white" onClick={() => setAdminPassword(null)} data-testid="button-admin-logout">
+          <Button variant="ghost" size="sm" className="gap-1.5 text-white hover:bg-white/10 hover:text-white" onClick={logOut} data-testid="button-admin-logout">
             <LogOut className="w-3.5 h-3.5" /> Log out
           </Button>
         </div>
@@ -137,7 +180,7 @@ export default function Admin() {
         </div>
       </header>
       <main className="max-w-6xl mx-auto px-4 py-6">
-        {tab === "records" ? <RecordsPanel password={adminPassword} /> : <VolunteersPanel password={adminPassword} />}
+        {tab === "records" ? <RecordsPanel token={adminToken} /> : <VolunteersPanel token={adminToken} />}
       </main>
     </div>
   );
@@ -147,18 +190,18 @@ function fmtDate(iso?: string | null) {
   return iso ? new Date(iso).toLocaleDateString("en-GB") : "";
 }
 
-function RecordsPanel({ password }: { password: string }) {
+function RecordsPanel({ token }: { token: string }) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const [showTests, setShowTests] = useState(false);
   const [editing, setEditing] = useState<any | null>(null);
   const { data: rows, isLoading, error } = useQuery({
-    queryKey: ["/api/admin/screenings", password],
-    queryFn: async () => (await adminFetch("/api/admin/screenings", password)).json(),
+    queryKey: ["/api/admin/screenings", token],
+    queryFn: async () => (await adminFetch("/api/admin/screenings", token)).json(),
   });
   const { data: declineRows } = useQuery({
-    queryKey: ["/api/admin/declines", password],
-    queryFn: async () => (await adminFetch("/api/admin/declines", password)).json(),
+    queryKey: ["/api/admin/declines", token],
+    queryFn: async () => (await adminFetch("/api/admin/declines", token)).json(),
   });
 
   if (isLoading) return <p className="text-sm text-muted-foreground">Loading records…</p>;
@@ -325,11 +368,9 @@ function RecordsPanel({ password }: { password: string }) {
           <Switch checked={showTests} onCheckedChange={setShowTests} data-testid="switch-show-tests" />
           Show test records ({testCount})
         </label>
-        <a href={`${API_BASE}/api/admin/screenings/export.csv?password=${encodeURIComponent(password)}`}>
-          <Button variant="outline" size="sm" className="gap-1.5" data-testid="button-export-csv">
+        <Button variant="outline" size="sm" className="gap-1.5" data-testid="button-export-csv" onClick={() => downloadCsv("/api/admin/screenings/export.csv", token).catch(() => toast({ title: "Couldn't download the file", variant: "destructive" }))}>
             <Download className="w-3.5 h-3.5" /> Export CSV
           </Button>
-        </a>
       </div>
 
       <div className="rounded-md border border-border overflow-x-auto">
@@ -422,16 +463,16 @@ function RecordsPanel({ password }: { password: string }) {
         </Table>
       </div>
 
-      <DeclinesList password={password} rows={declines} />
+      <DeclinesList token={token} rows={declines} />
 
       {editing && (
         <FollowUpDialog
           record={editing}
-          password={password}
+          token={token}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
-            qc.invalidateQueries({ queryKey: ["/api/admin/screenings", password] });
+            qc.invalidateQueries({ queryKey: ["/api/admin/screenings", token] });
             toast({ title: "Follow-up saved" });
           }}
         />
@@ -440,7 +481,7 @@ function RecordsPanel({ password }: { password: string }) {
   );
 }
 
-function FollowUpDialog({ record, password, onClose, onSaved }: { record: any; password: string; onClose: () => void; onSaved: () => void }) {
+function FollowUpDialog({ record, token, onClose, onSaved }: { record: any; token: string; onClose: () => void; onSaved: () => void }) {
   const { toast } = useToast();
   const [outcome, setOutcome] = useState<string>(record.outcome);
   const [result, setResult] = useState<string>(record.resultOutcome || "Not yet known");
@@ -465,12 +506,12 @@ function FollowUpDialog({ record, password, onClose, onSaved }: { record: any; p
     }
     setSaving(true);
     try {
-      await adminFetch(`/api/admin/screenings/${record.id}/outcome`, password, {
+      await adminFetch(`/api/admin/screenings/${record.id}/outcome`, token, {
         method: "PATCH",
         body: JSON.stringify({ outcome, resultOutcome: result, contactAttempts: attempts, outcomeNotes: notes, seenPlace: seenPlace || null, bookedFor: bookedFor || null, seenOn: seenOn || null }),
       });
       if (isTest !== !!record.isTest) {
-        await adminFetch(`/api/admin/screenings/${record.id}/test`, password, {
+        await adminFetch(`/api/admin/screenings/${record.id}/test`, token, {
           method: "PATCH",
           body: JSON.stringify({ isTest }),
         });
@@ -567,14 +608,14 @@ function FollowUpDialog({ record, password, onClose, onSaved }: { record: any; p
   );
 }
 
-function DeclinesList({ password, rows }: { password: string; rows: any[] }) {
+function DeclinesList({ token, rows }: { token: string; rows: any[] }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   async function toggleTest(id: number, isTest: boolean) {
     try {
-      await adminFetch(`/api/admin/declines/${id}/test`, password, { method: "PATCH", body: JSON.stringify({ isTest }) });
-      qc.invalidateQueries({ queryKey: ["/api/admin/declines", password] });
+      await adminFetch(`/api/admin/declines/${id}/test`, token, { method: "PATCH", body: JSON.stringify({ isTest }) });
+      qc.invalidateQueries({ queryKey: ["/api/admin/declines", token] });
     } catch {
       toast({ title: "Couldn't update", variant: "destructive" });
     }
@@ -587,11 +628,9 @@ function DeclinesList({ password, rows }: { password: string; rows: any[] }) {
           <Button variant="outline" size="sm" onClick={() => setOpen(!open)} data-testid="button-toggle-declines">
             {open ? "Hide" : "Show"}
           </Button>
-          <a href={`${API_BASE}/api/admin/declines/export.csv?password=${encodeURIComponent(password)}`}>
-            <Button variant="outline" size="sm" className="gap-1.5" data-testid="button-export-declines">
+          <Button variant="outline" size="sm" className="gap-1.5" data-testid="button-export-declines" onClick={() => downloadCsv("/api/admin/declines/export.csv", token).catch(() => toast({ title: "Couldn't download the file", variant: "destructive" }))}>
               <Download className="w-3.5 h-3.5" /> Export CSV
             </Button>
-          </a>
         </div>
       </div>
       {open && (
@@ -642,35 +681,35 @@ function StatCard({ label, value, testId, tone }: { label: string; value: number
   );
 }
 
-function VolunteersPanel({ password }: { password: string }) {
+function VolunteersPanel({ token }: { token: string }) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
 
   const { data: volunteers, isLoading } = useQuery({
-    queryKey: ["/api/admin/volunteers", password],
-    queryFn: async () => (await adminFetch("/api/admin/volunteers", password)).json(),
+    queryKey: ["/api/admin/volunteers", token],
+    queryFn: async () => (await adminFetch("/api/admin/volunteers", token)).json(),
   });
 
   const createMutation = useMutation({
     mutationFn: async () =>
-      (await adminFetch("/api/admin/volunteers", password, {
+      (await adminFetch("/api/admin/volunteers", token, {
         method: "POST",
         body: JSON.stringify({ name, code, active: true }),
       })).json(),
     onSuccess: () => {
       setName("");
       setCode("");
-      qc.invalidateQueries({ queryKey: ["/api/admin/volunteers", password] });
+      qc.invalidateQueries({ queryKey: ["/api/admin/volunteers", token] });
     },
     onError: () => toast({ title: "Couldn't add volunteer", description: "That access code may already be in use.", variant: "destructive" }),
   });
 
   const toggleMutation = useMutation({
     mutationFn: async ({ id, active }: { id: number; active: boolean }) =>
-      adminFetch(`/api/admin/volunteers/${id}`, password, { method: "PATCH", body: JSON.stringify({ active }) }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["/api/admin/volunteers", password] }),
+      adminFetch(`/api/admin/volunteers/${id}`, token, { method: "PATCH", body: JSON.stringify({ active }) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["/api/admin/volunteers", token] }),
   });
 
   return (
