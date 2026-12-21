@@ -29,7 +29,9 @@ export default function VolunteerHome() {
     } catch (err: any) {
       toast({
         title: "Couldn't log in",
-        description: "That access code isn't recognised. Check with your volunteer coordinator.",
+        description: String(err?.message).startsWith("429")
+          ? "Too many wrong tries. Please wait 15 minutes, then try again."
+          : "That access code isn't recognised. Check with your volunteer coordinator.",
         variant: "destructive",
       });
     } finally {

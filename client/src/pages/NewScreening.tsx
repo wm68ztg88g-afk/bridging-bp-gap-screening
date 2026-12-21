@@ -306,9 +306,9 @@ export default function NewScreening() {
     if (step === 1) {
       try {
         const res = await apiRequest(
-          "GET",
-          `/api/screenings/check-duplicate?name=${encodeURIComponent(form.patientName)}&dob=${encodeURIComponent(form.dob)}`,
-          undefined,
+          "POST",
+          "/api/screenings/check-duplicate",
+          { name: form.patientName, dob: form.dob },
           { "x-volunteer-code": volunteer.code },
         );
         const data = await res.json();

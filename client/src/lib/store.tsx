@@ -9,18 +9,18 @@ interface VolunteerSession {
 interface StoreValue {
   volunteer: VolunteerSession | null;
   setVolunteer: (v: VolunteerSession | null) => void;
-  adminPassword: string | null;
-  setAdminPassword: (p: string | null) => void;
+  adminToken: string | null;
+  setAdminToken: (p: string | null) => void;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [volunteer, setVolunteer] = useState<VolunteerSession | null>(null);
-  const [adminPassword, setAdminPassword] = useState<string | null>(null);
+  const [adminToken, setAdminToken] = useState<string | null>(null);
 
   return (
-    <StoreContext.Provider value={{ volunteer, setVolunteer, adminPassword, setAdminPassword }}>
+    <StoreContext.Provider value={{ volunteer, setVolunteer, adminToken, setAdminToken }}>
       {children}
     </StoreContext.Provider>
   );
