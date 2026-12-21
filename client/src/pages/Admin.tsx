@@ -25,6 +25,7 @@ import { participantAdvice, isRedNoContact, isNoContactFlag } from "@shared/part
 import { classifyBp, BP_PROTOCOL_VERSION } from "@shared/bp-protocol";
 import { BpBandBadge } from "@/components/BpGuidance";
 import { countEmhip, emhipLabel } from "@shared/emhip";
+import { DELETE_WORDS } from "@shared/schema";
 import { countKnownHtn, uptake } from "@shared/uptake";
 
 const API_BASE = "__PORT_5000__".startsWith("__") ? "" : "__PORT_5000__";
@@ -465,6 +466,12 @@ function RecordsPanel({ token }: { token: string }) {
 
       <DeclinesList token={token} rows={declines} />
 
+      <DeleteRecords
+        token={token}
+        testCount={testCount + declines.filter((d) => d.isTest).length}
+        allCount={all.length + declines.length}
+      />
+
       {editing && (
         <FollowUpDialog
           record={editing}
@@ -475,13 +482,19 @@ function RecordsPanel({ token }: { token: string }) {
             qc.invalidateQueries({ queryKey: ["/api/admin/screenings", token] });
             toast({ title: "Follow-up saved" });
           }}
+          onDeleted={() => {
+            setEditing(null);
+            qc.invalidateQueries({ queryKey: ["/api/admin/screenings", token] });
+            qc.invalidateQueries({ queryKey: ["/api/admin/deletions", token] });
+            toast({ title: "Record deleted" });
+          }}
         />
       )}
     </div>
   );
 }
 
-function FollowUpDialog({ record, token, onClose, onSaved }: { record: any; token: string; onClose: () => void; onSaved: () => void }) {
+function FollowUpDialog({ record, token, onClose, onSaved, onDeleted }: { record: any; token: string; onClose: () => void; onSaved: () => void; onDeleted: () => void }) {
   const { toast } = useToast();
   const [outcome, setOutcome] = useState<string>(record.outcome);
   const [result, setResult] = useState<string>(record.resultOutcome || "Not yet known");
@@ -493,6 +506,20 @@ function FollowUpDialog({ record, token, onClose, onSaved }: { record: any; toke
   const [bookedFor, setBookedFor] = useState<string>(record.bookedFor || "");
   const [seenOn, setSeenOn] = useState<string>(record.seenOn || "");
   const reasonRequired = needsReason(record.band, outcome);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteWord, setDeleteWord] = useState("");
+
+  async function deleteRecord() {
+    setSaving(true);
+    try {
+      await adminFetch(`/api/admin/screenings/${record.id}`, token, { method: "DELETE", body: JSON.stringify({ confirm: deleteWord }) });
+      onDeleted();
+    } catch {
+      toast({ title: "Couldn't delete this record", variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function save() {
     if (reasonRequired && !notes.trim()) {
@@ -599,12 +626,124 @@ function FollowUpDialog({ record, token, onClose, onSaved }: { record: any; toke
             <Switch checked={isTest} onCheckedChange={setIsTest} data-testid="switch-test-record" />
           </label>
         </div>
+        <div className="rounded-md border border-red-700/40 p-3 text-sm space-y-2">
+          {!deleteOpen ? (
+            <button type="button" className="text-destructive font-medium underline" onClick={() => setDeleteOpen(true)} data-testid="button-open-delete">
+              Delete this person's record
+            </button>
+          ) : (
+            <>
+              <Label htmlFor="delete-word" className="leading-relaxed">
+                This removes {record.patientName}'s record for good. Type <strong>{DELETE_WORDS.one}</strong> to confirm.
+              </Label>
+              <Input id="delete-word" value={deleteWord} onChange={(e) => setDeleteWord(e.target.value)} autoComplete="off" autoCapitalize="characters" data-testid="input-delete-word" />
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" onClick={() => { setDeleteOpen(false); setDeleteWord(""); }}>Keep it</Button>
+                <Button variant="destructive" size="sm" disabled={saving || deleteWord !== DELETE_WORDS.one} onClick={deleteRecord} data-testid="button-delete-record">Delete for good</Button>
+              </div>
+            </>
+          )}
+        </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button onClick={save} disabled={saving} data-testid="button-save-followup">{saving ? "Saving…" : "Save"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function DeleteRecords({ token, testCount, allCount }: { token: string; testCount: number; allCount: number }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [scope, setScope] = useState<"tests" | "everything" | null>(null);
+  const [word, setWord] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const { data: log } = useQuery({
+    queryKey: ["/api/admin/deletions", token],
+    queryFn: async () => (await adminFetch("/api/admin/deletions", token)).json(),
+  });
+
+  function close() {
+    setScope(null); setWord(""); setPassword(""); setError("");
+  }
+
+  async function run() {
+    if (!scope) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await adminFetch("/api/admin/delete-records", token, {
+        method: "POST", body: JSON.stringify({ scope, confirm: word, password }),
+      });
+      const done = await res.json();
+      close();
+      for (const k of ["screenings", "declines", "deletions"]) qc.invalidateQueries({ queryKey: [`/api/admin/${k}`, token] });
+      toast({ title: `Deleted ${done.screeningsDeleted + done.declinesDeleted} records` });
+    } catch (e: any) {
+      let message = "Couldn't delete. Nothing has been removed.";
+      try { message = JSON.parse(e.message).message || message; } catch { /* keep the default */ }
+      setError(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const last = (log ?? [])[0];
+  return (
+    <section aria-labelledby="delete-title" className="space-y-2 rounded-md border border-red-700/40 p-4">
+      <h2 id="delete-title" className="text-sm font-medium">Delete records</h2>
+      <p className="text-xs text-muted-foreground">
+        Deleting is permanent. Volunteer sign-in codes are kept. Files you have already downloaded are not affected, and the
+        hosting company's backups keep deleted records for a few more days.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" disabled={testCount === 0} onClick={() => setScope("tests")} data-testid="button-delete-tests">
+          Delete test records ({testCount})
+        </Button>
+        <Button variant="destructive" size="sm" disabled={allCount === 0} onClick={() => setScope("everything")} data-testid="button-delete-everything">
+          Delete everything ({allCount})
+        </Button>
+      </div>
+      {last && (
+        <p className="text-xs text-muted-foreground" data-testid="text-last-deletion">
+          Last deletion: {last.scope}, {last.screeningsDeleted + last.declinesDeleted} removed, {fmtDate(last.deletedAt)}.
+        </p>
+      )}
+      <Dialog open={scope !== null} onOpenChange={(o) => !o && close()}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{scope === "tests" ? `Delete ${testCount} test records?` : `Delete all ${allCount} records?`}</DialogTitle>
+            <DialogDescription>
+              {scope === "tests"
+                ? "Only records marked as tests will go. Real records stay."
+                : "This removes every person's record and the said-no tally, for good. Download the CSV first if you need a copy."}
+            </DialogDescription>
+          </DialogHeader>
+          {scope && (
+            <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void run(); }}>
+              <div className="space-y-1.5">
+                <Label htmlFor="bulk-word">Type <strong>{DELETE_WORDS[scope]}</strong></Label>
+                <Input id="bulk-word" value={word} onChange={(e) => setWord(e.target.value)} autoComplete="off" autoCapitalize="characters" data-testid="input-bulk-word" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="bulk-password">Your admin password</Label>
+                <Input id="bulk-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} data-testid="input-bulk-password" />
+              </div>
+              {error && <p className="text-sm text-destructive" role="alert" data-testid="text-delete-error">{error}</p>}
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={close}>Cancel</Button>
+                <Button type="submit" variant="destructive" disabled={busy || word !== DELETE_WORDS[scope] || !password} data-testid="button-confirm-bulk">
+                  {busy ? "Deleting…" : "Delete for good"}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+    </section>
   );
 }
 

@@ -235,3 +235,24 @@ export const insertDeclineSchema = z.object({
 });
 export type InsertDecline = z.infer<typeof insertDeclineSchema>;
 export type DeclinedOffer = typeof declinedOffers.$inferSelect;
+
+// ---------------------------------------------------------------------------
+// Deletion log — counts only, never who the records were about
+// ---------------------------------------------------------------------------
+export const deletionLog = pgTable("deletion_log", {
+  id: serial("id").primaryKey(),
+  scope: text("scope").notNull(),
+  screeningsDeleted: integer("screenings_deleted").notNull(),
+  declinesDeleted: integer("declines_deleted").notNull(),
+  deletedAt: text("deleted_at").notNull(),
+});
+export type Deletion = typeof deletionLog.$inferSelect;
+
+export const DELETE_WORDS = { one: "DELETE", tests: "DELETE TESTS", everything: "DELETE EVERYTHING" } as const;
+export const deleteOneSchema = z.object({ confirm: z.literal(DELETE_WORDS.one) });
+// Bulk deletion needs the matching words typed out and the admin password again.
+export const deleteManySchema = z.object({
+  scope: z.enum(["tests", "everything"]),
+  confirm: z.string(),
+  password: z.string().min(1).max(200),
+}).refine((d) => d.confirm === DELETE_WORDS[d.scope], { path: ["confirm"], message: "Type the words exactly as shown." });

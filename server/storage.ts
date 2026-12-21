@@ -1,5 +1,5 @@
-import { volunteers, screenings, declinedOffers } from "@shared/schema";
-import type { Volunteer, InsertVolunteer, Screening, DeclinedOffer } from "@shared/schema";
+import { volunteers, screenings, declinedOffers, deletionLog } from "@shared/schema";
+import type { Volunteer, InsertVolunteer, Screening, DeclinedOffer, Deletion } from "@shared/schema";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { eq, desc } from "drizzle-orm";
@@ -118,6 +118,14 @@ CREATE TABLE IF NOT EXISTS declined_offers (
   is_test BOOLEAN NOT NULL DEFAULT false,
   created_at TEXT NOT NULL
 );
+-- What was deleted and when. Counts only: never who the records were about.
+CREATE TABLE IF NOT EXISTS deletion_log (
+  id SERIAL PRIMARY KEY,
+  scope TEXT NOT NULL,
+  screenings_deleted INTEGER NOT NULL,
+  declines_deleted INTEGER NOT NULL,
+  deleted_at TEXT NOT NULL
+);
 `);
 }
 
@@ -140,6 +148,10 @@ export interface IStorage {
   createDecline(d: typeof declinedOffers.$inferInsert): Promise<DeclinedOffer>;
   listDeclines(): Promise<DeclinedOffer[]>;
   setDeclineTest(id: number, isTest: boolean): Promise<DeclinedOffer | undefined>;
+
+  deleteScreening(id: number): Promise<Deletion | undefined>;
+  deleteRecords(scope: "tests" | "everything"): Promise<Deletion>;
+  listDeletions(): Promise<Deletion[]>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -214,6 +226,39 @@ export class DatabaseStorage implements IStorage {
     await schemaReady;
     const rows = await db.update(declinedOffers).set({ isTest }).where(eq(declinedOffers.id, id)).returning();
     return rows[0];
+  }
+
+  // Deletions are permanent. Each runs in one transaction with its log entry,
+  // so records are never removed without a note that it happened.
+  async deleteScreening(id: number) {
+    await schemaReady;
+    return db.transaction(async (tx) => {
+      const gone = await tx.delete(screenings).where(eq(screenings.id, id)).returning({ id: screenings.id });
+      if (gone.length === 0) return undefined;
+      const [entry] = await tx.insert(deletionLog).values({
+        scope: "one record", screeningsDeleted: 1, declinesDeleted: 0, deletedAt: new Date().toISOString(),
+      }).returning();
+      return entry;
+    });
+  }
+
+  async deleteRecords(scope: "tests" | "everything") {
+    await schemaReady;
+    const testsOnly = scope === "tests";
+    return db.transaction(async (tx) => {
+      const s = await tx.delete(screenings).where(testsOnly ? eq(screenings.isTest, true) : undefined).returning({ id: screenings.id });
+      const d = await tx.delete(declinedOffers).where(testsOnly ? eq(declinedOffers.isTest, true) : undefined).returning({ id: declinedOffers.id });
+      const [entry] = await tx.insert(deletionLog).values({
+        scope: testsOnly ? "all test records" : "everything",
+        screeningsDeleted: s.length, declinesDeleted: d.length, deletedAt: new Date().toISOString(),
+      }).returning();
+      return entry;
+    });
+  }
+
+  async listDeletions() {
+    await schemaReady;
+    return db.select().from(deletionLog).orderBy(desc(deletionLog.id));
   }
 }
 

@@ -2,7 +2,7 @@ import type { Express, Request, Response, NextFunction } from "express";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { storage } from "./storage";
-import { insertScreeningSchema, insertVolunteerSchema, updateOutcomeSchema, setTestSchema, insertDeclineSchema } from "@shared/schema";
+import { insertScreeningSchema, insertVolunteerSchema, updateOutcomeSchema, setTestSchema, insertDeclineSchema, deleteOneSchema, deleteManySchema } from "@shared/schema";
 import { knownHtnBoolean, knownHtnLabel } from "@shared/uptake";
 import { needsReason, NOT_REVIEWED, isOverdue, seenError, daysToSeen } from "@shared/followup";
 import { sendBandAlert } from "./alerts";
@@ -29,6 +29,18 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
     return res.status(401).json({ message: "Please sign in again." });
   }
   next();
+}
+
+// Checks the admin password, counting wrong tries towards the limit.
+function passwordProblem(req: Request, password: string): { status: number; message: string } | null {
+  const caller = callerId(req);
+  const wait = adminAttempts.waitMinutes(caller);
+  if (wait) return { status: 429, message: waitMessage(wait) };
+  if (!ADMIN_PASSWORD || !sameSecret(password.trim(), ADMIN_PASSWORD)) {
+    adminAttempts.recordFailure(caller);
+    return { status: 401, message: "Incorrect password." };
+  }
+  return null;
 }
 
 // Finds an active volunteer by access code. Wrong codes count towards the
@@ -158,14 +170,8 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     if (!ADMIN_PASSWORD) {
       return res.status(503).json({ message: "Admin access is not configured." });
     }
-    const caller = callerId(req);
-    const wait = adminAttempts.waitMinutes(caller);
-    if (wait) return res.status(429).json({ message: waitMessage(wait) });
-    const password = (req.body?.password || "").toString().trim();
-    if (!sameSecret(password, ADMIN_PASSWORD)) {
-      adminAttempts.recordFailure(caller);
-      return res.status(401).json({ message: "Incorrect password." });
-    }
+    const problem = passwordProblem(req, (req.body?.password || "").toString());
+    if (problem) return res.status(problem.status).json({ message: problem.message });
     res.json({ token: startAdminSession() });
   });
 
@@ -269,6 +275,32 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const updated = await storage.updateFollowUp(Number(req.params.id), { isTest: parsed.data.isTest });
     if (!updated) return res.status(404).json({ message: "Record not found." });
     res.json(updated);
+  });
+
+  // -------------------------------------------------------------------
+  // Permanent deletion
+  // -------------------------------------------------------------------
+  app.delete("/api/admin/screenings/:id", requireAdmin, async (req, res) => {
+    if (!deleteOneSchema.safeParse(req.body).success) {
+      return res.status(422).json({ message: "Type DELETE to confirm." });
+    }
+    const id = Number(req.params.id);
+    const entry = Number.isInteger(id) ? await storage.deleteScreening(id) : undefined;
+    if (!entry) return res.status(404).json({ message: "Record not found." });
+    res.json(entry);
+  });
+
+  app.post("/api/admin/delete-records", requireAdmin, async (req, res) => {
+    const parsed = deleteManySchema.safeParse(req.body);
+    if (!parsed.success) return res.status(422).json({ message: "Type the words exactly as shown, and enter your password." });
+    const problem = passwordProblem(req, parsed.data.password);
+    // 403, not 401: a mistyped password here must not sign the admin out.
+    if (problem) return res.status(problem.status === 401 ? 403 : problem.status).json({ message: problem.message });
+    res.json(await storage.deleteRecords(parsed.data.scope));
+  });
+
+  app.get("/api/admin/deletions", requireAdmin, async (_req, res) => {
+    res.json(await storage.listDeletions());
   });
 
   // -------------------------------------------------------------------
