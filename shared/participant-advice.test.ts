@@ -27,12 +27,13 @@ test("pregnant at or below 135/85 gets in-range advice", () => {
   assert.equal(r.band, "Green");
 });
 
-test("no contact route: amber books GP, red goes to SGH A&E; yellow unchanged", () => {
+test("no contact route: amber books GP, red goes to Medical SDEC next morning; yellow unchanged", () => {
   assert.equal(participantAdvice({ systolic: 160, diastolic: 80, noContactRoute: true }).pathway, "NoContactRoute");
   const red = participantAdvice({ systolic: 185, diastolic: 80, noContactRoute: true });
   assert.equal(red.pathway, "NoContactRoute");
   assert.deepEqual(red.paragraphs, NO_CONTACT_ADVICE.Red);
-  assert.match(red.advice, /A&E at St George/);
+  assert.match(red.advice, /Medical SDEC tomorrow morning: Richmond Ward/);
+  assert.doesNotMatch(red.advice, /A&E/);
   assert.equal(isRedNoContact("Red", true), true);
   assert.equal(isRedNoContact("Amber", true), false);
   assert.equal(isRedNoContact("Red", true, true), false);

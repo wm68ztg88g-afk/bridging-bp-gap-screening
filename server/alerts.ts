@@ -25,7 +25,7 @@ export function buildAlert(band: BpBand, site: string | null | undefined, when: 
   });
   const deadline = band === "Red" ? "24-48h" : "4 wks";
   if (flags.noContact && band === "Red") {
-    return `BP Gap: RED screening at ${place}, ${time}. NO CONTACT DETAILS GIVEN - told to attend SGH A&E. Sign in to admin. No patient details sent.`;
+    return `BP Gap: RED screening at ${place}, ${time}. NO CONTACT DETAILS. Told to attend Medical SDEC next morning. Please book in.`;
   }
   const extra = flags.noContact ? " No contact details given." : "";
   return `BP Gap: ${band.toUpperCase()} screening at ${place}, ${time}. Follow up within ${deadline}.${extra} Sign in to admin. No patient details sent.`;

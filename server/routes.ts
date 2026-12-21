@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { storage } from "./storage";
 import { insertScreeningSchema, insertVolunteerSchema, updateOutcomeSchema, setTestSchema, insertDeclineSchema } from "@shared/schema";
 import { knownHtnBoolean, knownHtnLabel } from "@shared/uptake";
-import { needsReason, NOT_REVIEWED, isOverdue } from "@shared/followup";
+import { needsReason, NOT_REVIEWED, isOverdue, seenError, daysToSeen } from "@shared/followup";
 import { sendBandAlert } from "./alerts";
 import { participantAdvice, needsContactRoute, isRedNoContact, isNoContactFlag } from "@shared/participant-advice";
 import { classifyBp, BP_PROTOCOL_VERSION } from "@shared/bp-protocol";
@@ -174,6 +174,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       "symptomsReported", "pregnant", "advicePathway", "email", "altContact", "contactViaGp", "noContactRoute",
       "lastBpCheck", "checkedBefore", "noContactFlag",
       "knownHypertensionStatus",
+      "seenPlace", "bookedFor", "seenOn", "daysToSeen",
     ];
     const escape = (v: unknown) => {
       let s = v === null || v === undefined ? "" : String(v);
@@ -195,8 +196,9 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         currentProgrammeVersion: BP_PROTOCOL_VERSION,
         overdue: isOverdue(current.category, r.outcome, r.createdAt) ? "Yes" : "No",
         isTest: r.isTest ? "Yes" : "No",
+        daysToSeen: daysToSeen(r.screeningDate, r.seenOn),
         noContactFlag: isRedNoContact(band.category, r.noContactRoute, r.pregnant)
-          ? "RED - NO CONTACT DETAILS - told to attend SGH A&E"
+          ? "RED - NO CONTACT DETAILS - told to attend Medical SDEC next morning"
           : isNoContactFlag(band.category, r.noContactRoute, r.pregnant) ? "AMBER - NO CONTACT DETAILS - told to see GP" : "",
       };
       lines.push(headers.map((h) => escape((exportRow as any)[h])).join(","));
@@ -219,6 +221,11 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     if (needsReason(band, outcome) && !notes) {
       return res.status(422).json({ message: "Add a reason when marking an amber or red record as needing no action." });
     }
+    const seenPlace = parsed.data.seenPlace !== undefined ? parsed.data.seenPlace : existing.seenPlace;
+    const bookedFor = parsed.data.bookedFor !== undefined ? parsed.data.bookedFor || null : existing.bookedFor;
+    const seenOn = parsed.data.seenOn !== undefined ? parsed.data.seenOn || null : existing.seenOn;
+    const dateProblem = seenError({ outcome, seenPlace, bookedFor, seenOn }, existing.screeningDate);
+    if (dateProblem) return res.status(422).json({ message: dateProblem });
 
     const now = new Date().toISOString();
     const updated = await storage.updateFollowUp(id, {
@@ -226,6 +233,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       ...(resultOutcome !== undefined ? { resultOutcome } : {}),
       ...(contactAttempts !== undefined ? { contactAttempts } : {}),
       outcomeNotes: notes || null,
+      seenPlace, bookedFor, seenOn,
       outcomeUpdatedAt: now,
       // First time the record leaves "Not yet reviewed" is when follow-up started.
       ...(!existing.firstActionAt && outcome !== NOT_REVIEWED ? { firstActionAt: now } : {}),

@@ -779,7 +779,7 @@ export default function NewScreening() {
                         onCheckedChange={(c) => set("noContactRoute", !!c)} data-testid="checkbox-no-contact" />
                       <Label htmlFor="nocontact" className="font-normal text-sm leading-relaxed">
                         {isRed
-                          ? "They will not give any contact details. They will be told to go straight to A&E at St George’s, and this will be flagged to the clinical lead."
+                          ? "They will not give any contact details. Give them the SDEC letter. They will be told to go to Medical SDEC tomorrow morning, and Azara will be alerted."
                           : gpRoutePossible
                             ? "They do not agree to any contact, including via their GP. They will be told to arrange follow-up themselves."
                             : "They do not want to give any contact details. They will be told to book a GP appointment themselves."}

@@ -81,3 +81,62 @@ export function compareForAdmin(
 export function countUniquePeople(rows: { patientName: string; dob: string }[]): number {
   return new Set(rows.map((r) => `${r.patientName.trim().toLowerCase().replace(/\s+/g, " ")}|${r.dob}`)).size;
 }
+
+// Where and when someone was booked or seen after their check (December 2026).
+export const SEEN_PLACES = ["Medical SDEC", "Acute Hypertension Clinic", "GP", "Other"] as const;
+export type SeenPlace = (typeof SEEN_PLACES)[number];
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Today's date in the UK, as YYYY-MM-DD. */
+export function ukDay(d: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(d);
+}
+
+/** Checks the place and dates for a follow-up update. Returns a message, or null if fine. */
+export function seenError(
+  f: { outcome: string; seenPlace?: string | null; bookedFor?: string | null; seenOn?: string | null },
+  screeningDateIso: string,
+  now: Date = new Date(),
+): string | null {
+  const checked = ukDay(new Date(screeningDateIso));
+  for (const d of [f.bookedFor, f.seenOn]) {
+    if (d && (!ISO_DAY.test(d) || Number.isNaN(new Date(d).getTime()))) return "Check the date.";
+    if (d && d < checked) return "The date can't be before their blood pressure check.";
+  }
+  if (f.seenOn && f.seenOn > ukDay(now)) return "The date they were seen can't be in the future.";
+  if (f.outcome === "Attended" && (!f.seenPlace || !f.seenOn)) return "Add where and when they were seen.";
+  if (f.outcome === "Appointment booked" && (!f.seenPlace || !f.bookedFor)) return "Add where and when they are booked.";
+  return null;
+}
+
+/** Whole days from the check to being seen. */
+export function daysToSeen(screeningDateIso: string, seenOn?: string | null): number | null {
+  if (!seenOn) return null;
+  const days = Math.round((Date.parse(seenOn) - Date.parse(ukDay(new Date(screeningDateIso)))) / 86400000);
+  return Number.isFinite(days) ? days : null;
+}
+
+/** Tally of what happened after the check. Only "Attended" counts as seen. */
+export function countSeen(rows: { band: BpBand; outcome: string; seenPlace?: string | null; seenOn?: string | null; screeningDate: string }[]) {
+  const seen = rows.filter((r) => r.outcome === "Attended");
+  const at = (p: SeenPlace) => seen.filter((r) => r.seenPlace === p).length;
+  const redDays = seen
+    .filter((r) => r.band === "Red")
+    .map((r) => daysToSeen(r.screeningDate, r.seenOn))
+    .filter((d): d is number => d !== null)
+    .sort((a, b) => a - b);
+  const mid = redDays.length / 2;
+  return {
+    total: seen.length,
+    sdec: at("Medical SDEC"),
+    clinic: at("Acute Hypertension Clinic"),
+    gp: at("GP"),
+    other: at("Other"),
+    placeNotRecorded: seen.filter((r) => !r.seenPlace).length,
+    booked: rows.filter((r) => r.outcome === "Appointment booked").length,
+    didNotAttend: rows.filter((r) => r.outcome === "Did not attend").length,
+    redMedianDays: redDays.length === 0 ? null
+      : redDays.length % 2 ? redDays[Math.floor(mid)] : (redDays[mid - 1] + redDays[mid]) / 2,
+  };
+}
