@@ -5,7 +5,8 @@
 // - Pregnant and BP above 135/85 (either reading): redirect to maternity services.
 // - Amber with no phone/email: SGH team contacts the GP practice (if registered
 //   and agreed); otherwise they are told to book their GP themselves.
-// - Red with no contact details: told to go straight to SGH A&E; flagged in admin.
+// - Red with no contact details (changed 21 December 2026): told to go to Medical SDEC
+//   the next morning with a letter; clinical lead gets a separate text; flagged in admin.
 // Wording marked PENDING CONFIRMATION awaits clinical-lead sign-off.
 
 import { classifyBp, BP_ADVICE_PARAGRAPHS, type BpBand } from "./bp-protocol";
@@ -25,9 +26,9 @@ export const PREGNANT_IN_RANGE_ADVICE = [
 ];
 export const NO_CONTACT_ADVICE: Partial<Record<BpBand, string[]>> = {
   Amber: ["We won’t be able to contact you, so please book a GP appointment within 4 weeks."],
-  // Clinical lead, 13 Nov 2026: red with no contact details goes straight to SGH A&E,
+  // Clinical lead, 21 Dec 2026: red with no contact details goes to Medical SDEC the next morning,
   // and the record is flagged to the clinical lead.
-  Red: ["We won’t be able to contact you, so please go straight to A&E at St George’s Hospital (Blackshaw Road, Tooting)."],
+  Red: ["We won’t be able to contact you, so please go to Medical SDEC tomorrow morning: Richmond Ward, Ground Floor, St James Wing, St George’s Hospital (Blackshaw Road, Tooting). Take the letter your volunteer gives you."],
 };
 export const NOT_REGISTERED_ADVICE = "If you are not registered with a GP, you can register with any GP practice near you.";
 
@@ -43,7 +44,7 @@ export function isNoContactFlag(band: BpBand, noContactRoute?: boolean | null, p
   return (band === "Red" || band === "Amber") && !!noContactRoute && !pregnant;
 }
 
-/** Red with no contact details: told to attend SGH A&E and flagged to the clinical lead. */
+/** Red with no contact details: told to attend Medical SDEC the next morning and flagged to the clinical lead. */
 export function isRedNoContact(band: BpBand, noContactRoute?: boolean | null, pregnant?: boolean | null): boolean {
   return band === "Red" && !!noContactRoute && !pregnant;
 }

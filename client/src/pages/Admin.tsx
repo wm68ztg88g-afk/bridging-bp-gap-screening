@@ -19,7 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import {
   FOLLOW_UP_STATUSES, RESULT_OPTIONS, isOverdue, needsAction, needsReason, compareForAdmin,
-  countUniquePeople, followUpDeadline,
+  countUniquePeople, followUpDeadline, SEEN_PLACES, seenError, countSeen, daysToSeen, ukDay,
 } from "@shared/followup";
 import { participantAdvice, isRedNoContact, isNoContactFlag } from "@shared/participant-advice";
 import { classifyBp, BP_PROTOCOL_VERSION } from "@shared/bp-protocol";
@@ -192,6 +192,7 @@ function RecordsPanel({ password }: { password: string }) {
   const declines = (declineRows ?? []) as any[];
   const realDeclines = declines.filter((d) => !d.isTest);
   const reach = uptake(total, realDeclines.length);
+  const seen = countSeen(real);
 
   const visible = (showTests ? all : real).sort((a: any, b: any) =>
     compareForAdmin(
@@ -208,7 +209,7 @@ function RecordsPanel({ password }: { password: string }) {
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
           <p>
             <strong>No contact details given:</strong>{" "}
-            {redNoContact.length > 0 && <>{redNoContact.length} red (told to go straight to St George’s A&E — check attendance){amberNoContact.length > 0 ? "; " : ". "}</>}
+            {redNoContact.length > 0 && <>{redNoContact.length} red (told to go to Medical SDEC the next morning — tell SDEC to expect them){amberNoContact.length > 0 ? "; " : ". "}</>}
             {amberNoContact.length > 0 && <>{amberNoContact.length} amber (told to see their GP within 4 weeks). </>}
             Listed first below.
           </p>
@@ -229,6 +230,25 @@ function RecordsPanel({ password }: { password: string }) {
           <StatCard label="Unable to contact" value={unableToContact} testId="stat-unable" />
           <StatCard label="New hypertension confirmed" value={confirmed} testId="stat-confirmed" />
         </div>
+      </section>
+
+      <section aria-labelledby="seen-title" className="space-y-2">
+        <h2 id="seen-title" className="text-sm font-medium">Seen after their check</h2>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <StatCard label="Seen in Medical SDEC" value={seen.sdec} testId="stat-seen-sdec" />
+          <StatCard label="Seen in Acute Hypertension Clinic" value={seen.clinic} testId="stat-seen-clinic" />
+          <StatCard label="Seen by GP" value={seen.gp} testId="stat-seen-gp" />
+          <StatCard label="Seen elsewhere" value={seen.other} testId="stat-seen-other" />
+          <StatCard label="Booked, not yet seen" value={seen.booked} testId="stat-seen-booked" />
+          <StatCard label="Did not attend" value={seen.didNotAttend} testId="stat-seen-dna" />
+          <Card>
+            <CardContent className="p-4">
+              <div className="text-2xl font-semibold tabular-nums" data-testid="stat-seen-median">{seen.redMedianDays === null ? "—" : seen.redMedianDays}</div>
+              <div className="text-xs text-muted-foreground">Days from check to being seen (red, median)</div>
+            </CardContent>
+          </Card>
+        </div>
+        {seen.placeNotRecorded > 0 && <p className="text-xs text-muted-foreground">{seen.placeNotRecorded} attended with no place recorded.</p>}
       </section>
 
       <section className="space-y-2">
@@ -341,11 +361,12 @@ function RecordsPanel({ password }: { password: string }) {
                 >
                   <TableCell className="font-medium">
                     <div>{r.patientName}</div>
+                    <div className="text-xs font-normal text-muted-foreground whitespace-nowrap">DOB {fmtDate(r.dob)}</div>
                     {r.isTest && <Badge variant="outline" className="mt-1">Test record</Badge>}
                     {r.symptomsReported && <Badge className="mt-1 bg-red-700 text-white hover:bg-red-700">999 symptoms</Badge>}
                     {r.pregnant && <Badge variant="outline" className="mt-1">Pregnant</Badge>}
                     {isRedNoContact(r.band, r.noContactRoute, r.pregnant)
-                      ? <Badge className="mt-1 bg-red-700 text-white hover:bg-red-700" data-testid={`badge-red-nocontact-${r.id}`}>No contact details — sent to A&E</Badge>
+                      ? <Badge className="mt-1 bg-red-700 text-white hover:bg-red-700" data-testid={`badge-red-nocontact-${r.id}`}>No contact details — Medical SDEC next morning</Badge>
                       : isNoContactFlag(r.band, r.noContactRoute, r.pregnant)
                         ? <Badge className="mt-1 bg-orange-500 text-orange-950 hover:bg-orange-500" data-testid={`badge-amber-nocontact-${r.id}`}>No contact details — told to see GP</Badge>
                         : r.noContactRoute && <Badge variant="outline" className="mt-1">No contact route</Badge>}
@@ -375,6 +396,10 @@ function RecordsPanel({ password }: { password: string }) {
                   <TableCell className="text-muted-foreground whitespace-nowrap">{fmtDate(r.screeningDate)}</TableCell>
                   <TableCell className="min-w-52 text-xs space-y-1">
                     <div className="font-medium text-sm">{r.outcome}</div>
+                    {r.outcome === "Attended" && r.seenOn && (
+                      <div data-testid={`text-seen-${r.id}`}>Seen: {r.seenPlace}, {fmtDate(r.seenOn)} (days after check: {daysToSeen(r.screeningDate, r.seenOn)})</div>
+                    )}
+                    {r.outcome !== "Attended" && r.bookedFor && <div>Booked: {r.seenPlace}, {fmtDate(r.bookedFor)}</div>}
                     {r.resultOutcome && r.resultOutcome !== "Not yet known" && <div>Result: {r.resultOutcome}</div>}
                     {r.contactAttempts > 0 && <div>Contact attempts: {r.contactAttempts}</div>}
                     {deadline && r.outcome === "Not yet reviewed" && !r.isTest && (
@@ -423,6 +448,9 @@ function FollowUpDialog({ record, password, onClose, onSaved }: { record: any; p
   const [notes, setNotes] = useState<string>(record.outcomeNotes || "");
   const [isTest, setIsTest] = useState<boolean>(!!record.isTest);
   const [saving, setSaving] = useState(false);
+  const [seenPlace, setSeenPlace] = useState<string>(record.seenPlace || "");
+  const [bookedFor, setBookedFor] = useState<string>(record.bookedFor || "");
+  const [seenOn, setSeenOn] = useState<string>(record.seenOn || "");
   const reasonRequired = needsReason(record.band, outcome);
 
   async function save() {
@@ -430,11 +458,16 @@ function FollowUpDialog({ record, password, onClose, onSaved }: { record: any; p
       toast({ title: "Add a reason", description: "Amber and red records need a reason for “No action needed”.", variant: "destructive" });
       return;
     }
+    const problem = seenError({ outcome, seenPlace, bookedFor, seenOn }, record.screeningDate);
+    if (problem) {
+      toast({ title: "Check where and when", description: problem, variant: "destructive" });
+      return;
+    }
     setSaving(true);
     try {
       await adminFetch(`/api/admin/screenings/${record.id}/outcome`, password, {
         method: "PATCH",
-        body: JSON.stringify({ outcome, resultOutcome: result, contactAttempts: attempts, outcomeNotes: notes }),
+        body: JSON.stringify({ outcome, resultOutcome: result, contactAttempts: attempts, outcomeNotes: notes, seenPlace: seenPlace || null, bookedFor: bookedFor || null, seenOn: seenOn || null }),
       });
       if (isTest !== !!record.isTest) {
         await adminFetch(`/api/admin/screenings/${record.id}/test`, password, {
@@ -452,11 +485,11 @@ function FollowUpDialog({ record, password, onClose, onSaved }: { record: any; p
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Follow-up: {record.patientName}</DialogTitle>
           <DialogDescription>
-            {record.band} · {record.avgSystolic}/{record.avgDiastolic} mmHg · screened {fmtDate(record.screeningDate)}
+            DOB {fmtDate(record.dob)} · {record.band} · {record.avgSystolic}/{record.avgDiastolic} mmHg · screened {fmtDate(record.screeningDate)}
             {[record.phone, record.email, record.altContact].filter(Boolean).length
               ? ` · ${[record.phone, record.email, record.altContact].filter(Boolean).join(" · ")}`
               : record.contactViaGp ? ` · contact via GP: ${record.gpPractice}` : record.noContactRoute ? " · no contact route given" : " · no contact recorded"}
@@ -472,6 +505,25 @@ function FollowUpDialog({ record, password, onClose, onSaved }: { record: any; p
               </SelectContent>
             </Select>
           </div>
+          <fieldset className="space-y-3 rounded-md border border-border p-3">
+            <legend className="px-1 text-sm font-medium">Where and when</legend>
+            <Select value={seenPlace} onValueChange={setSeenPlace}>
+              <SelectTrigger aria-label="Where" data-testid="select-seen-place"><SelectValue placeholder="Where booked or seen" /></SelectTrigger>
+              <SelectContent>
+                {SEEN_PLACES.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="booked-for">Booked for</Label>
+                <Input id="booked-for" type="date" value={bookedFor} onChange={(e) => setBookedFor(e.target.value)} data-testid="input-booked-for" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="seen-on">Seen on</Label>
+                <Input id="seen-on" type="date" max={ukDay()} value={seenOn} onChange={(e) => setSeenOn(e.target.value)} data-testid="input-seen-on" />
+              </div>
+            </div>
+          </fieldset>
           <div className="space-y-1.5">
             <Label>Confirmed result</Label>
             <Select value={result} onValueChange={setResult}>

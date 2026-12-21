@@ -1,7 +1,7 @@
 import { pgTable, text, integer, real, boolean, serial } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
-import { FOLLOW_UP_STATUSES, RESULT_OPTIONS } from "./followup";
+import { FOLLOW_UP_STATUSES, RESULT_OPTIONS, SEEN_PLACES } from "./followup";
 import {
   MEASURE_METHODS, WEIGHT_METHODS, LAST_BP_CHECK_OPTIONS, CHECKED_BEFORE_OPTIONS,
   HEIGHT_RANGE_CM, WEIGHT_RANGE_KG, MIN_AGE, ageOn, EMHIP_SITE, EMAIL_PATTERN,
@@ -111,6 +111,10 @@ export const screenings = pgTable("screenings", {
   contactAttempts: integer("contact_attempts").notNull().default(0),
   outcomeUpdatedAt: text("outcome_updated_at"),
   firstActionAt: text("first_action_at"),
+  // Where and when they were booked or seen (dates as YYYY-MM-DD).
+  seenPlace: text("seen_place"),
+  bookedFor: text("booked_for"),
+  seenOn: text("seen_on"),
   // Test entries are kept for audit but excluded from all counts and alerts.
   isTest: boolean("is_test").notNull().default(false),
 
@@ -133,6 +137,9 @@ export const insertScreeningSchema = createInsertSchema(screenings).omit({
   contactAttempts: true,
   outcomeUpdatedAt: true,
   firstActionAt: true,
+  seenPlace: true,
+  bookedFor: true,
+  seenOn: true,
   isTest: true,
   createdAt: true,
   volunteerName: true,
@@ -198,6 +205,9 @@ export const updateOutcomeSchema = z.object({
   resultOutcome: z.enum(RESULT_OPTIONS).optional(),
   contactAttempts: z.number().int().min(0).max(50).optional(),
   outcomeNotes: z.string().max(2000).optional(),
+  seenPlace: z.enum(SEEN_PLACES).nullable().optional(),
+  bookedFor: z.string().max(10).nullable().optional(),
+  seenOn: z.string().max(10).nullable().optional(),
 });
 export type UpdateOutcome = z.infer<typeof updateOutcomeSchema>;
 

@@ -105,6 +105,9 @@ ALTER TABLE screenings ADD COLUMN IF NOT EXISTS last_bp_check TEXT;
 ALTER TABLE screenings ADD COLUMN IF NOT EXISTS checked_before TEXT;
 ALTER TABLE screenings ADD COLUMN IF NOT EXISTS known_hypertension_status TEXT;
 ALTER TABLE screenings ALTER COLUMN known_hypertension DROP NOT NULL;
+ALTER TABLE screenings ADD COLUMN IF NOT EXISTS seen_place TEXT;
+ALTER TABLE screenings ADD COLUMN IF NOT EXISTS booked_for TEXT;
+ALTER TABLE screenings ADD COLUMN IF NOT EXISTS seen_on TEXT;
 CREATE TABLE IF NOT EXISTS declined_offers (
   id SERIAL PRIMARY KEY,
   volunteer_id INTEGER NOT NULL,
